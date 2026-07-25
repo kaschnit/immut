@@ -17,8 +17,8 @@ type Map[K cmp.Ordered, V any] struct {
 	root     champ.KVNode[K, V]
 }
 
-// MakeMap creates a [Map].
-func MakeMap[K cmp.Ordered, V any]() Map[K, V] {
+// NewMap creates a [Map].
+func NewMap[K cmp.Ordered, V any]() Map[K, V] {
 	return Map[K, V]{
 		hashSeed: maphash.MakeSeed(),
 	}

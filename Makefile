@@ -53,3 +53,6 @@ test: ## Run unit tests.
 test-bench: TESTTARGET := ./...
 test-bench: ## Run bench tests
 	$(GO) test -bench=$(TESTTARGET) -benchmem $(TESTTARGET)
+
+.PHONY: check
+check: go-tidy-check lint test ## Run all checks

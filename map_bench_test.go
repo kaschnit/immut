@@ -27,7 +27,7 @@ func BenchmarkMap_Set(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				m := immut.MakeMap[string, int]()
+				m := immut.NewMap[string, int]()
 				for j, key := range keys {
 					m = m.Set(key, j)
 				}
@@ -43,7 +43,7 @@ func BenchmarkMap_Get(b *testing.B) {
 		keys := generateKeys(size)
 
 		// Pre-populate immut.Map map
-		myMap := immut.MakeMap[string, int]()
+		myMap := immut.NewMap[string, int]()
 		for j, key := range keys {
 			myMap = myMap.Set(key, j)
 		}

@@ -9,7 +9,7 @@ import (
 )
 
 func TestSet_BasicCRUDAndImmutability(t *testing.T) {
-	s1 := immut.MakeSet[string]()
+	s1 := immut.NewSet[string]()
 
 	t.Run("Empty set has no items", func(t *testing.T) {
 		assert.False(t, s1.Has("foo"))
@@ -98,7 +98,7 @@ func TestSet_BasicCRUDAndImmutability(t *testing.T) {
 }
 
 func TestSet_Iterators(t *testing.T) {
-	s := immut.MakeSet[string]().
+	s := immut.NewSet[string]().
 		Insert("A").
 		Insert("B").
 		Insert("C")

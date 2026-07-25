@@ -11,8 +11,8 @@ import (
 // All operations are thread-safe.
 type Set[V cmp.Ordered] Map[V, struct{}]
 
-// MakeSet creates a [Set].
-func MakeSet[V cmp.Ordered]() Set[V] {
+// NewSet creates a [Set].
+func NewSet[V cmp.Ordered]() Set[V] {
 	return Set[V]{
 		hashSeed: maphash.MakeSeed(),
 	}

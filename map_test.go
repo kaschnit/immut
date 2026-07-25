@@ -26,7 +26,7 @@ func collectSeq2[K comparable, V any](seq iter.Seq2[K, V]) []pair[K, V] {
 }
 
 func TestMap_BasicCRUDAndImmutability(t *testing.T) {
-	m1 := immut.MakeMap[string, int]()
+	m1 := immut.NewMap[string, int]()
 	assert.Equal(t, 0, m1.Len())
 
 	// 1. Get on empty map
@@ -72,7 +72,7 @@ func TestMap_BasicCRUDAndImmutability(t *testing.T) {
 }
 
 func TestMap_MassiveInsertionAndStructuralStability(t *testing.T) {
-	m := immut.MakeMap[int, int]()
+	m := immut.NewMap[int, int]()
 	count := 5000
 
 	snapshots := make([]immut.Map[int, int], count)
@@ -107,7 +107,7 @@ func TestMap_MassiveInsertionAndStructuralStability(t *testing.T) {
 }
 
 func TestMap_Iterators(t *testing.T) {
-	m := immut.MakeMap[string, string]().
+	m := immut.NewMap[string, string]().
 		Set("A", "Apple").
 		Set("B", "Banana").
 		Set("C", "Cherry")
@@ -150,7 +150,7 @@ func TestMap_Iterators(t *testing.T) {
 }
 
 func TestMap_NodeCollapsingCanonicalInvariants(t *testing.T) {
-	mEmpty := immut.MakeMap[string, int]()
+	mEmpty := immut.NewMap[string, int]()
 	mWithBase := mEmpty.Set("BaseKey", 1)
 	mPushed := mWithBase.Set("CollidingSibling", 2)
 	mCollapsed := mPushed.Delete("CollidingSibling")
@@ -165,7 +165,7 @@ func TestMap_NodeCollapsingCanonicalInvariants(t *testing.T) {
 }
 
 func TestMap_MaxDepthFullHashCollisionRouting(t *testing.T) {
-	m := immut.MakeMap[string, int]()
+	m := immut.NewMap[string, int]()
 
 	for i := range 50 {
 		key := fmt.Sprintf("CollisionKeyPrefix-%d", i)
@@ -181,7 +181,7 @@ func TestMap_MaxDepthFullHashCollisionRouting(t *testing.T) {
 }
 
 func TestMap_TotalBranchDrainToEmptyLeakPrevention(t *testing.T) {
-	m := immut.MakeMap[string, int]()
+	m := immut.NewMap[string, int]()
 
 	// Build up a nested branch depth
 	m = m.Set("Alpha", 100)
@@ -203,7 +203,7 @@ func TestMap_TotalBranchDrainToEmptyLeakPrevention(t *testing.T) {
 }
 
 func TestMap_ZeroValueStorageIntegrity(t *testing.T) {
-	m := immut.MakeMap[string, int]()
+	m := immut.NewMap[string, int]()
 
 	// Set explicit integer zero values
 	m = m.Set("ZeroKey", 0)
@@ -213,7 +213,7 @@ func TestMap_ZeroValueStorageIntegrity(t *testing.T) {
 	assert.Equal(t, 0, val, "Stored zero value was altered or corrupted")
 
 	// Validate with a map containing pointer/interface types or empty strings
-	mStr := immut.MakeMap[string, string]().Set("EmptyStrKey", "")
+	mStr := immut.NewMap[string, string]().Set("EmptyStrKey", "")
 	strVal, strFound := mStr.Get("EmptyStrKey")
 	assert.True(t, strFound)
 	assert.Equal(t, "", strVal)
@@ -222,7 +222,7 @@ func TestMap_ZeroValueStorageIntegrity(t *testing.T) {
 func TestMap_ConcurrentReadsAndIsolatedWrites(t *testing.T) {
 	// 1. Build a pristine baseline map.
 	// Once initialized, this specific instance is NEVER updated globally.
-	baselineMap := immut.MakeMap[string, int]()
+	baselineMap := immut.NewMap[string, int]()
 	itemCount := 500
 
 	for i := range itemCount {
