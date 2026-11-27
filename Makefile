@@ -50,9 +50,10 @@ test: ## Run unit tests.
 	$(GO) test $(TESTFLAGS) $(TESTTARGET)
 
 .PHONY: test-bench
+test-bench: BENCHPATTERN := .
 test-bench: TESTTARGET := ./...
 test-bench: ## Run bench tests
-	$(GO) test -bench=$(TESTTARGET) -benchmem $(TESTTARGET)
+	$(GO) test -bench=$(BENCHPATTERN) -benchmem $(TESTTARGET)
 
 .PHONY: check
 check: go-tidy-check lint test ## Run all checks
