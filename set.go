@@ -28,27 +28,24 @@ func (s Set[V]) Has(value V) bool {
 }
 
 // Insert inserts the value into the set.
-// Returns a copy of the set without mutating the original even if an identical
-// value already existed in the set.
+// If the value does not exist, returns a copy of the set without mutating the original.
+// If the value already exists, returns this set without mutating.
 func (s Set[V]) Insert(value V) Set[V] {
 	seed := s.hashSeed
 	if seed == (maphash.Seed{}) {
 		seed = maphash.MakeSeed()
 	}
 
-	newRoot, isNewKey := s.root.Insert(value, struct{}{}, seed)
+	newRoot, inserted := s.root.InsertIfAbsent(value, struct{}{}, seed)
+	if !inserted {
+		return s
+	}
 
-	result := Set[V]{
+	return Set[V]{
 		hashSeed: seed,
-		size:     s.size,
+		size:     s.size + 1,
 		root:     newRoot,
 	}
-
-	if isNewKey {
-		result.size++
-	}
-
-	return result
 }
 
 // Delete removes the value from the set.

@@ -35,10 +35,9 @@ func TestSet_BasicCRUDAndImmutability(t *testing.T) {
 	assert.True(t, s2.Has("foo"))
 	assert.Equal(t, 1, s2.Len())
 
-	// Re-inserting an existing value does not change size or mutate original.
+	// Re-inserting an existing value returns identical set without mutating original.
 	s3 := s2.Insert("foo")
-	assert.True(t, s2.Has("foo"))
-	assert.Equal(t, 1, s2.Len())
+	assert.Equal(t, s2, s3)
 	assert.True(t, s3.Has("foo"))
 	assert.Equal(t, 1, s3.Len())
 

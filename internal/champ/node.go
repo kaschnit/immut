@@ -54,45 +54,40 @@ func (node *KVNode[K, V]) Get(key K, hashSeed maphash.Seed) (V, bool) {
 }
 
 func (node *KVNode[K, V]) get(key K, hash uint64, depth int) (V, bool) {
-	if depth == maxDepth {
-		// Max depth, must linear search to handle full hash collisions.
-		// Iterate all entries and find matching key if there is any.
-		for _, entry := range node.entries {
-			if entry.key == key {
+	curr := node
+	h := hash >> (depth * branchingFactorBits)
+
+	for ; depth < maxDepth; depth++ {
+		bitmapPos := uint32(1) << (h & branchingFactorBitsMask)
+
+		if curr.entryMap&bitmapPos != 0 {
+			index := getIndex(curr.entryMap, bitmapPos)
+			if entry := curr.entries[index]; entry.key == key {
 				return entry.value, true
 			}
+
+			var zero V
+			return zero, false
+		}
+
+		if curr.childMap&bitmapPos != 0 {
+			index := getIndex(curr.childMap, bitmapPos)
+			curr = curr.children[index]
+			h >>= branchingFactorBits
+			continue
 		}
 
 		var zero V
 		return zero, false
 	}
 
-	bitmapPos := getBitmapPos(hash, depth)
-
-	// Check for entry.
-	if node.entryMap&bitmapPos != 0 {
-		// Get index of entry.
-		index := getIndex(node.entryMap, bitmapPos)
-
-		// Check if key matches to ensure no hash collision.
-		if entry := node.entries[index]; entry.key == key {
+	// Max depth: linear search collision node.
+	for _, entry := range curr.entries {
+		if entry.key == key {
 			return entry.value, true
 		}
-
-		// Key did not match (hash collision).
-		var zero V
-		return zero, false
 	}
 
-	// Check for child.
-	if node.childMap&bitmapPos != 0 {
-		// Get index of child.
-		index := getIndex(node.childMap, bitmapPos)
-		// Recurse on child.
-		return node.children[index].get(key, hash, depth+1)
-	}
-
-	// Key did not match (no entry or children).
 	var zero V
 	return zero, false
 }
@@ -102,84 +97,50 @@ func (node *KVNode[K, V]) get(key K, hash uint64, depth int) (V, bool) {
 // the key is new (key did not already exist in the CHAMP).
 func (node *KVNode[K, V]) Insert(key K, value V, hashSeed maphash.Seed) (KVNode[K, V], bool) {
 	h := seedHasher[K]{seed: hashSeed}
-	return insertNode(node, key, value, h.hash(key), h, 0)
+	return insertRoot(node, key, value, h.hash(key), h, true)
 }
 
-func insertNode[K cmp.Ordered, V any, H keyHasher[K]](
+// InsertIfAbsent associates the value with the key only if the key does not already exist.
+// If the key already exists, it returns a zero KVNode and false without allocating.
+func (node *KVNode[K, V]) InsertIfAbsent(key K, value V, hashSeed maphash.Seed) (KVNode[K, V], bool) {
+	h := seedHasher[K]{seed: hashSeed}
+	return insertRoot(node, key, value, h.hash(key), h, false)
+}
+
+// insertRoot handles depth 0 returning KVNode by value so the root node is never heap-allocated.
+func insertRoot[K cmp.Ordered, V any, H keyHasher[K]](
 	node *KVNode[K, V],
 	key K,
 	value V,
 	hash uint64,
 	hasher H,
-	depth int,
+	overwrite bool,
 ) (KVNode[K, V], bool) {
-	if depth == maxDepth {
-		// Max depth, do not use hashing here to avoid hash collision.
-		// Check for existing entry to overwrite.
-		for i := range node.entries {
-			if node.entries[i].key == key {
-				result := KVNode[K, V]{
-					entryMap: node.entryMap,
-					childMap: node.childMap,
-					children: node.children,
-					entries:  make([]kvEntry[K, V], len(node.entries)),
-				}
-				copy(result.entries, node.entries)
-				result.entries[i].value = value
-				return result, false
-			}
-		}
+	bitmapPos := getBitmapPos(hash, 0)
 
-		// Add new entry.
-		entryIndex := len(node.entries)
-		for i := range node.entries {
-			if node.entries[i].key > key {
-				entryIndex = i
-				break
-			}
-		}
-
-		result := KVNode[K, V]{
-			entryMap: node.entryMap,
-			childMap: node.childMap,
-			children: node.children,
-			entries:  make([]kvEntry[K, V], len(node.entries)+1),
-		}
-		copy(result.entries[:entryIndex], node.entries[:entryIndex])
-		result.entries[entryIndex] = kvEntry[K, V]{key: key, value: value}
-		copy(result.entries[entryIndex+1:], node.entries[entryIndex:])
-
-		return result, true
-	}
-
-	bitmapPos := getBitmapPos(hash, depth)
-
-	// Check for entry.
 	if node.entryMap&bitmapPos != 0 {
-		// Entry exists.
-		// Get index of entry.
 		entryIndex := getIndex(node.entryMap, bitmapPos)
-
-		// Check if key matches to decide whether to overwrite or handle
-		// hash collision and propagate to child.
 		existingEntry := node.entries[entryIndex]
 		if existingEntry.key == key {
-			// Overwrite entry (not a collision).
-			result := KVNode[K, V]{
+			if !overwrite {
+				return KVNode[K, V]{}, false
+			}
+			entries := make([]kvEntry[K, V], len(node.entries))
+			copy(entries, node.entries)
+			entries[entryIndex].value = value
+			return KVNode[K, V]{
 				entryMap: node.entryMap,
 				childMap: node.childMap,
 				children: node.children,
-				entries:  make([]kvEntry[K, V], len(node.entries)),
-			}
-			copy(result.entries, node.entries)
-			result.entries[entryIndex].value = value
-			return result, false
+				entries:  entries,
+			}, false
 		}
 
-		// Split existing entry into a child branch.
-		child := KVNode[K, V]{}
-		child, _ = insertNode(&child, existingEntry.key, existingEntry.value, hasher.hash(existingEntry.key), hasher, depth+1)
-		child, _ = insertNode(&child, key, value, hash, hasher, depth+1)
+		child := mergeTwoEntries(
+			existingEntry, hasher.hash(existingEntry.key),
+			kvEntry[K, V]{key: key, value: value}, hash,
+			1,
+		)
 
 		newChildMap := node.childMap | bitmapPos
 		childIndex := getIndex(newChildMap, bitmapPos)
@@ -194,7 +155,7 @@ func insertNode[K cmp.Ordered, V any, H keyHasher[K]](
 		newChildren := make([]*KVNode[K, V], len(node.children)+1)
 		copy(newChildren[:childIndex], node.children[:childIndex])
 		copy(newChildren[childIndex+1:], node.children[childIndex:])
-		newChildren[childIndex] = &child
+		newChildren[childIndex] = child
 
 		return KVNode[K, V]{
 			entryMap: node.entryMap & ^bitmapPos,
@@ -204,79 +165,232 @@ func insertNode[K cmp.Ordered, V any, H keyHasher[K]](
 		}, true
 	}
 
-	// Check for child.
 	if node.childMap&bitmapPos != 0 {
-		// Child exists.
 		childIndex := getIndex(node.childMap, bitmapPos)
-		child, isNewKey := insertNode(node.children[childIndex], key, value, hash, hasher, depth+1)
+		child, isNewKey := insertChild(node.children[childIndex], key, value, hash, hasher, 1, overwrite)
+		if child == nil {
+			return KVNode[K, V]{}, false
+		}
 
-		// Mutating an existing child path: structural sharing for entries,
-		// and we only allocate a new children slice of the exact same size to update the pointer.
-		result := KVNode[K, V]{
+		newChildren := make([]*KVNode[K, V], len(node.children))
+		copy(newChildren, node.children)
+		newChildren[childIndex] = child
+
+		return KVNode[K, V]{
 			entryMap: node.entryMap,
 			childMap: node.childMap,
 			entries:  node.entries,
-			children: make([]*KVNode[K, V], len(node.children)),
-		}
-		copy(result.children, node.children)
-		result.children[childIndex] = &child
+			children: newChildren,
+		}, isNewKey
+	}
 
-		return result, isNewKey
+	entryIndex := getIndex(node.entryMap, bitmapPos)
+	entries := make([]kvEntry[K, V], len(node.entries)+1)
+	copy(entries[:entryIndex], node.entries[:entryIndex])
+	entries[entryIndex] = kvEntry[K, V]{key: key, value: value}
+	copy(entries[entryIndex+1:], node.entries[entryIndex:])
+
+	return KVNode[K, V]{
+		entryMap: node.entryMap | bitmapPos,
+		childMap: node.childMap,
+		entries:  entries,
+		children: node.children,
+	}, true
+}
+
+// insertChild handles depth >= 1 returning *KVNode directly to avoid intermediate struct copies
+// and return nil with zero allocations on no-op InsertIfAbsent paths.
+func insertChild[K cmp.Ordered, V any, H keyHasher[K]](
+	node *KVNode[K, V],
+	key K,
+	value V,
+	hash uint64,
+	hasher H,
+	depth int,
+	overwrite bool,
+) (*KVNode[K, V], bool) {
+	if depth == maxDepth {
+		// Max depth, do not use hashing here to avoid hash collision.
+		// Check for existing entry to overwrite.
+		for i := range node.entries {
+			if node.entries[i].key == key {
+				if !overwrite {
+					return nil, false
+				}
+				entries := make([]kvEntry[K, V], len(node.entries))
+				copy(entries, node.entries)
+				entries[i].value = value
+				return &KVNode[K, V]{
+					entryMap: node.entryMap,
+					childMap: node.childMap,
+					children: node.children,
+					entries:  entries,
+				}, false
+			}
+		}
+
+		// Add new entry.
+		entryIndex := len(node.entries)
+		for i := range node.entries {
+			if node.entries[i].key > key {
+				entryIndex = i
+				break
+			}
+		}
+
+		entries := make([]kvEntry[K, V], len(node.entries)+1)
+		copy(entries[:entryIndex], node.entries[:entryIndex])
+		entries[entryIndex] = kvEntry[K, V]{key: key, value: value}
+		copy(entries[entryIndex+1:], node.entries[entryIndex:])
+
+		return &KVNode[K, V]{
+			entryMap: node.entryMap,
+			childMap: node.childMap,
+			children: node.children,
+			entries:  entries,
+		}, true
+	}
+
+	bitmapPos := getBitmapPos(hash, depth)
+
+	// Check for entry.
+	if node.entryMap&bitmapPos != 0 {
+		entryIndex := getIndex(node.entryMap, bitmapPos)
+		existingEntry := node.entries[entryIndex]
+		if existingEntry.key == key {
+			if !overwrite {
+				return nil, false
+			}
+			// Overwrite entry (not a collision).
+			entries := make([]kvEntry[K, V], len(node.entries))
+			copy(entries, node.entries)
+			entries[entryIndex].value = value
+			return &KVNode[K, V]{
+				entryMap: node.entryMap,
+				childMap: node.childMap,
+				children: node.children,
+				entries:  entries,
+			}, false
+		}
+
+		// Split existing entry into a child branch.
+		child := mergeTwoEntries(
+			existingEntry, hasher.hash(existingEntry.key),
+			kvEntry[K, V]{key: key, value: value}, hash,
+			depth+1,
+		)
+
+		newChildMap := node.childMap | bitmapPos
+		childIndex := getIndex(newChildMap, bitmapPos)
+
+		var newEntries []kvEntry[K, V]
+		if len(node.entries) > 1 {
+			newEntries = make([]kvEntry[K, V], len(node.entries)-1)
+			copy(newEntries[:entryIndex], node.entries[:entryIndex])
+			copy(newEntries[entryIndex:], node.entries[entryIndex+1:])
+		}
+
+		newChildren := make([]*KVNode[K, V], len(node.children)+1)
+		copy(newChildren[:childIndex], node.children[:childIndex])
+		copy(newChildren[childIndex+1:], node.children[childIndex:])
+		newChildren[childIndex] = child
+
+		return &KVNode[K, V]{
+			entryMap: node.entryMap & ^bitmapPos,
+			childMap: newChildMap,
+			entries:  newEntries,
+			children: newChildren,
+		}, true
+	}
+
+	// Check for child.
+	if node.childMap&bitmapPos != 0 {
+		childIndex := getIndex(node.childMap, bitmapPos)
+		child, isNewKey := insertChild(node.children[childIndex], key, value, hash, hasher, depth+1, overwrite)
+		if child == nil {
+			return nil, false
+		}
+
+		newChildren := make([]*KVNode[K, V], len(node.children))
+		copy(newChildren, node.children)
+		newChildren[childIndex] = child
+
+		return &KVNode[K, V]{
+			entryMap: node.entryMap,
+			childMap: node.childMap,
+			entries:  node.entries,
+			children: newChildren,
+		}, isNewKey
 	}
 
 	// Slot is completely empty: entries length increases by 1, children is shared.
 	entryIndex := getIndex(node.entryMap, bitmapPos)
-	newEntryMap := node.entryMap | bitmapPos
+	entries := make([]kvEntry[K, V], len(node.entries)+1)
+	copy(entries[:entryIndex], node.entries[:entryIndex])
+	entries[entryIndex] = kvEntry[K, V]{key: key, value: value}
+	copy(entries[entryIndex+1:], node.entries[entryIndex:])
 
-	result := KVNode[K, V]{
-		entryMap: newEntryMap,
+	return &KVNode[K, V]{
+		entryMap: node.entryMap | bitmapPos,
 		childMap: node.childMap,
-		entries:  make([]kvEntry[K, V], len(node.entries)+1),
+		entries:  entries,
 		children: node.children,
-	}
-	copy(result.entries[:entryIndex], node.entries[:entryIndex])
-	result.entries[entryIndex] = kvEntry[K, V]{key: key, value: value}
-	copy(result.entries[entryIndex+1:], node.entries[entryIndex:])
+	}, true
+}
 
-	return result, true
+// mergeTwoEntries builds a canonical child subtree containing two distinct entries
+// starting at depth, avoiding intermediate 1-element slice allocations and redundant re-hashing.
+func mergeTwoEntries[K cmp.Ordered, V any](
+	e1 kvEntry[K, V], h1 uint64,
+	e2 kvEntry[K, V], h2 uint64,
+	depth int,
+) *KVNode[K, V] {
+	if depth == maxDepth {
+		if e1.key < e2.key {
+			return &KVNode[K, V]{entries: []kvEntry[K, V]{e1, e2}}
+		}
+		return &KVNode[K, V]{entries: []kvEntry[K, V]{e2, e1}}
+	}
+
+	pos1 := getBitmapPos(h1, depth)
+	pos2 := getBitmapPos(h2, depth)
+
+	if pos1 != pos2 {
+		entries := make([]kvEntry[K, V], 2)
+		if pos1 < pos2 {
+			entries[0] = e1
+			entries[1] = e2
+		} else {
+			entries[0] = e2
+			entries[1] = e1
+		}
+		return &KVNode[K, V]{
+			entryMap: pos1 | pos2,
+			entries:  entries,
+		}
+	}
+
+	child := mergeTwoEntries(e1, h1, e2, h2, depth+1)
+	return &KVNode[K, V]{
+		childMap: pos1,
+		children: []*KVNode[K, V]{child},
+	}
 }
 
 // Delete deletes the key and its associated value from the map.
 // Returns the new node that replaces this node after deletion, and bool that is true if
 // anything was actually deleted.
 func (node *KVNode[K, V]) Delete(key K, hashSeed maphash.Seed) (KVNode[K, V], bool) {
-	return node.delete(key, maphash.Comparable(hashSeed, key), 0)
+	return node.deleteRoot(key, maphash.Comparable(hashSeed, key))
 }
 
-func (node *KVNode[K, V]) delete(key K, hash uint64, depth int) (KVNode[K, V], bool) {
-	if depth == maxDepth {
-		for i := range node.entries {
-			if node.entries[i].key == key {
-				var newEntries []kvEntry[K, V]
-				if len(node.entries) > 1 {
-					newEntries = make([]kvEntry[K, V], len(node.entries)-1)
-					copy(newEntries[:i], node.entries[:i])
-					copy(newEntries[i:], node.entries[i+1:])
-				}
-
-				return KVNode[K, V]{
-					entryMap: node.entryMap,
-					childMap: node.childMap,
-					entries:  newEntries,
-					children: node.children,
-				}, true
-			}
-		}
-
-		return KVNode[K, V]{}, false
-	}
-
-	bitmapPos := getBitmapPos(hash, depth)
+func (node *KVNode[K, V]) deleteRoot(key K, hash uint64) (KVNode[K, V], bool) {
+	bitmapPos := getBitmapPos(hash, 0)
 
 	if node.entryMap&bitmapPos != 0 {
 		entryIndex := getIndex(node.entryMap, bitmapPos)
 		if node.entries[entryIndex].key != key {
-			return KVNode[K, V]{}, false // Hash collision but different key: item doesn't exist
+			return KVNode[K, V]{}, false
 		}
 
 		var newEntries []kvEntry[K, V]
@@ -297,9 +411,104 @@ func (node *KVNode[K, V]) delete(key K, hash uint64, depth int) (KVNode[K, V], b
 	if node.childMap&bitmapPos != 0 {
 		childIndex := getIndex(node.childMap, bitmapPos)
 
-		child, deleted := node.children[childIndex].delete(key, hash, depth+1)
+		child, deleted := node.children[childIndex].deleteChild(key, hash, 1)
 		if !deleted {
 			return KVNode[K, V]{}, false
+		}
+
+		if len(child.entries) == 1 && len(child.children) == 0 {
+			entry := child.entries[0]
+
+			var newChildren []*KVNode[K, V]
+			if len(node.children) > 1 {
+				newChildren = make([]*KVNode[K, V], len(node.children)-1)
+				copy(newChildren[:childIndex], node.children[:childIndex])
+				copy(newChildren[childIndex:], node.children[childIndex+1:])
+			}
+
+			newEntryMap := node.entryMap | bitmapPos
+			entryIndex := getIndex(newEntryMap, bitmapPos)
+
+			newEntries := make([]kvEntry[K, V], len(node.entries)+1)
+			copy(newEntries[:entryIndex], node.entries[:entryIndex])
+			newEntries[entryIndex] = entry
+			copy(newEntries[entryIndex+1:], node.entries[entryIndex:])
+
+			return KVNode[K, V]{
+				entryMap: newEntryMap,
+				childMap: node.childMap & ^bitmapPos,
+				entries:  newEntries,
+				children: newChildren,
+			}, true
+		}
+
+		newChildren := make([]*KVNode[K, V], len(node.children))
+		copy(newChildren, node.children)
+		newChildren[childIndex] = child
+
+		return KVNode[K, V]{
+			entryMap: node.entryMap,
+			childMap: node.childMap,
+			entries:  node.entries,
+			children: newChildren,
+		}, true
+	}
+
+	return KVNode[K, V]{}, false
+}
+
+func (node *KVNode[K, V]) deleteChild(key K, hash uint64, depth int) (*KVNode[K, V], bool) {
+	if depth == maxDepth {
+		for i := range node.entries {
+			if node.entries[i].key == key {
+				if len(node.entries) == 1 {
+					return nil, true
+				}
+				newEntries := make([]kvEntry[K, V], len(node.entries)-1)
+				copy(newEntries[:i], node.entries[:i])
+				copy(newEntries[i:], node.entries[i+1:])
+
+				return &KVNode[K, V]{
+					entryMap: node.entryMap,
+					childMap: node.childMap,
+					entries:  newEntries,
+					children: node.children,
+				}, true
+			}
+		}
+
+		return nil, false
+	}
+
+	bitmapPos := getBitmapPos(hash, depth)
+
+	if node.entryMap&bitmapPos != 0 {
+		entryIndex := getIndex(node.entryMap, bitmapPos)
+		if node.entries[entryIndex].key != key {
+			return nil, false // Hash collision but different key: item doesn't exist
+		}
+
+		var newEntries []kvEntry[K, V]
+		if len(node.entries) > 1 {
+			newEntries = make([]kvEntry[K, V], len(node.entries)-1)
+			copy(newEntries[:entryIndex], node.entries[:entryIndex])
+			copy(newEntries[entryIndex:], node.entries[entryIndex+1:])
+		}
+
+		return &KVNode[K, V]{
+			entryMap: node.entryMap & ^bitmapPos,
+			childMap: node.childMap,
+			entries:  newEntries,
+			children: node.children,
+		}, true
+	}
+
+	if node.childMap&bitmapPos != 0 {
+		childIndex := getIndex(node.childMap, bitmapPos)
+
+		child, deleted := node.children[childIndex].deleteChild(key, hash, depth+1)
+		if !deleted {
+			return nil, false
 		}
 
 		if len(child.entries) == 1 && len(child.children) == 0 {
@@ -325,7 +534,7 @@ func (node *KVNode[K, V]) delete(key K, hash uint64, depth int) (KVNode[K, V], b
 			newEntries[entryIndex] = entry
 			copy(newEntries[entryIndex+1:], node.entries[entryIndex:])
 
-			return KVNode[K, V]{
+			return &KVNode[K, V]{
 				entryMap: newEntryMap,
 				childMap: node.childMap & ^bitmapPos,
 				entries:  newEntries,
@@ -333,13 +542,11 @@ func (node *KVNode[K, V]) delete(key K, hash uint64, depth int) (KVNode[K, V], b
 			}, true
 		}
 
-		// Standard child update: structural sharing for entries slice,
-		// allocate an exact matching slice size only for the updated child pointer slice.
 		newChildren := make([]*KVNode[K, V], len(node.children))
 		copy(newChildren, node.children)
-		newChildren[childIndex] = &child
+		newChildren[childIndex] = child
 
-		return KVNode[K, V]{
+		return &KVNode[K, V]{
 			entryMap: node.entryMap,
 			childMap: node.childMap,
 			entries:  node.entries,
@@ -348,38 +555,21 @@ func (node *KVNode[K, V]) delete(key K, hash uint64, depth int) (KVNode[K, V], b
 	}
 
 	// Nothing to delete.
-	return KVNode[K, V]{}, false
+	return nil, false
 }
 
 // Traverse traverses all key/value pairs and calls the yield() callback on each pair.
 // Exits early if yield(key, value) returns false.
 func (node *KVNode[K, V]) Traverse(yield func(K, V) bool) bool {
-	// If we are at a terminal collision node, ignore bitmaps and yield linearly.
-	if node.entryMap == 0 && node.childMap == 0 && len(node.entries) > 0 {
-		for _, entry := range node.entries {
-			if !yield(entry.key, entry.value) {
-				return false
-			}
+	for _, entry := range node.entries {
+		if !yield(entry.key, entry.value) {
+			return false
 		}
-		return true
 	}
 
-	var entryIdx, childIdx int
-
-	for i := range 32 {
-		bit := uint32(1) << i
-		if node.entryMap&bit != 0 {
-			if !yield(node.entries[entryIdx].key, node.entries[entryIdx].value) {
-				return false
-			}
-			entryIdx++
-		}
-
-		if node.childMap&bit != 0 {
-			if !node.children[childIdx].Traverse(yield) {
-				return false
-			}
-			childIdx++
+	for _, child := range node.children {
+		if !child.Traverse(yield) {
+			return false
 		}
 	}
 
@@ -389,32 +579,15 @@ func (node *KVNode[K, V]) Traverse(yield func(K, V) bool) bool {
 // TraverseKeys traverses all keys and calls the yield() callback on each key.
 // Exits early if yield(key) returns false.
 func (node *KVNode[K, V]) TraverseKeys(yield func(K) bool) bool {
-	// If we are at a terminal collision node, ignore bitmaps and yield linearly.
-	if node.entryMap == 0 && node.childMap == 0 && len(node.entries) > 0 {
-		for _, entry := range node.entries {
-			if !yield(entry.key) {
-				return false
-			}
+	for _, entry := range node.entries {
+		if !yield(entry.key) {
+			return false
 		}
-		return true
 	}
 
-	var entryIdx, childIdx int
-
-	for i := range 32 {
-		bit := uint32(1) << i
-		if node.entryMap&bit != 0 {
-			if !yield(node.entries[entryIdx].key) {
-				return false
-			}
-			entryIdx++
-		}
-
-		if node.childMap&bit != 0 {
-			if !node.children[childIdx].TraverseKeys(yield) {
-				return false
-			}
-			childIdx++
+	for _, child := range node.children {
+		if !child.TraverseKeys(yield) {
+			return false
 		}
 	}
 
@@ -424,32 +597,15 @@ func (node *KVNode[K, V]) TraverseKeys(yield func(K) bool) bool {
 // TraverseValues traverses all values and calls the yield() callback on each value.
 // Exits early if yield(value) returns false.
 func (node *KVNode[K, V]) TraverseValues(yield func(V) bool) bool {
-	// If we are at a terminal collision node, ignore bitmaps and yield linearly.
-	if node.entryMap == 0 && node.childMap == 0 && len(node.entries) > 0 {
-		for _, entry := range node.entries {
-			if !yield(entry.value) {
-				return false
-			}
+	for _, entry := range node.entries {
+		if !yield(entry.value) {
+			return false
 		}
-		return true
 	}
 
-	var entryIdx, childIdx int
-
-	for i := range 32 {
-		bit := uint32(1) << i
-		if node.entryMap&bit != 0 {
-			if !yield(node.entries[entryIdx].value) {
-				return false
-			}
-			entryIdx++
-		}
-
-		if node.childMap&bit != 0 {
-			if !node.children[childIdx].TraverseValues(yield) {
-				return false
-			}
-			childIdx++
+	for _, child := range node.children {
+		if !child.TraverseValues(yield) {
+			return false
 		}
 	}
 

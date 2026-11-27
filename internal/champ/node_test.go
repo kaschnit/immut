@@ -87,9 +87,9 @@ func TestKVNode_PartialHashCollisionAndCollapse(t *testing.T) {
 		}
 
 		var root KVNode[string, int]
-		root, isNew := insertNode(&root, "a", 1, h.hash("a"), h, 0)
+		root, isNew := insertRoot(&root, "a", 1, h.hash("a"), h, true)
 		assert.True(t, isNew)
-		root, isNew = insertNode(&root, "b", 2, h.hash("b"), h, 0)
+		root, isNew = insertRoot(&root, "b", 2, h.hash("b"), h, true)
 		assert.True(t, isNew)
 
 		assertCanonicalInvariants(t, &root, 0)
@@ -105,9 +105,9 @@ func TestKVNode_PartialHashCollisionAndCollapse(t *testing.T) {
 		}
 
 		var root KVNode[string, int]
-		r1, isNew := insertNode(&root, "a", 1, h.hash("a"), h, 0)
+		r1, isNew := insertRoot(&root, "a", 1, h.hash("a"), h, true)
 		assert.True(t, isNew)
-		r2, isNew := insertNode(&r1, "b", 2, h.hash("b"), h, 0)
+		r2, isNew := insertRoot(&r1, "b", 2, h.hash("b"), h, true)
 		assert.True(t, isNew)
 
 		assertCanonicalInvariants(t, &r2, 0)
@@ -131,7 +131,7 @@ func TestKVNode_PartialHashCollisionAndCollapse(t *testing.T) {
 		assert.Equal(t, 2, val)
 
 		// Deleting "b" must collapse the entire 12-level chain back to root.
-		r3, deleted := r2.delete("b", h.hash("b"), 0)
+		r3, deleted := r2.deleteRoot("b", h.hash("b"))
 		assert.True(t, deleted)
 		assertCanonicalInvariants(t, &r3, 0)
 		assert.Len(t, r3.entries, 1)
@@ -139,7 +139,7 @@ func TestKVNode_PartialHashCollisionAndCollapse(t *testing.T) {
 		assert.Equal(t, r1, r3, "collapsed tree must be canonically equal to single-key tree")
 
 		// Deleting "a" must produce an exact zero KVNode.
-		r4, deleted := r3.delete("a", h.hash("a"), 0)
+		r4, deleted := r3.deleteRoot("a", h.hash("a"))
 		assert.True(t, deleted)
 		assert.Equal(t, KVNode[string, int]{}, r4)
 	})
@@ -156,11 +156,11 @@ func TestKVNode_FullHashCollisionMaxDepth(t *testing.T) {
 
 	var root KVNode[string, int]
 	// Insert out of sorted order to verify collision node maintains sorted entries.
-	r1, isNew := insertNode(&root, "c", 3, collidingHash, h, 0)
+	r1, isNew := insertRoot(&root, "c", 3, collidingHash, h, true)
 	assert.True(t, isNew)
-	r2, isNew := insertNode(&r1, "a", 1, collidingHash, h, 0)
+	r2, isNew := insertRoot(&r1, "a", 1, collidingHash, h, true)
 	assert.True(t, isNew)
-	r3, isNew := insertNode(&r2, "b", 2, collidingHash, h, 0)
+	r3, isNew := insertRoot(&r2, "b", 2, collidingHash, h, true)
 	assert.True(t, isNew)
 
 	assertCanonicalInvariants(t, &r3, 0)
@@ -190,9 +190,13 @@ func TestKVNode_FullHashCollisionMaxDepth(t *testing.T) {
 	assert.False(t, found)
 
 	// Overwrite existing key inside collision node preserves previous snapshot.
-	r4, isNew := insertNode(&r3, "b", 20, collidingHash, h, 0)
+	r4, isNew := insertRoot(&r3, "b", 20, collidingHash, h, true)
 	assert.False(t, isNew)
 	assertCanonicalInvariants(t, &r4, 0)
+
+	// InsertIfAbsent on existing key inside collision node is a no-op.
+	_, inserted := insertRoot(&r4, "b", 99, collidingHash, h, false)
+	assert.False(t, inserted)
 
 	vOld, _ := r3.get("b", collidingHash, 0)
 	vNew, _ := r4.get("b", collidingHash, 0)
@@ -225,18 +229,18 @@ func TestKVNode_FullHashCollisionMaxDepth(t *testing.T) {
 	assert.Equal(t, []int{1, 20}, onlyVals)
 
 	// Delete missing key with same 64-bit hash is a no-op.
-	_, deleted := r4.delete("missing", collidingHash, 0)
+	_, deleted := r4.deleteRoot("missing", collidingHash)
 	assert.False(t, deleted)
 
 	// Delete 1 of 3 keys: remains a 2-entry collision node at maxDepth.
-	r5, deleted := r4.delete("b", collidingHash, 0)
+	r5, deleted := r4.deleteRoot("b", collidingHash)
 	assert.True(t, deleted)
 	assertCanonicalInvariants(t, &r5, 0)
 	_, found = r5.get("b", collidingHash, 0)
 	assert.False(t, found)
 
 	// Delete 2nd key: must collapse remaining key all the way from maxDepth back to root.
-	r6, deleted := r5.delete("a", collidingHash, 0)
+	r6, deleted := r5.deleteRoot("a", collidingHash)
 	assert.True(t, deleted)
 	assertCanonicalInvariants(t, &r6, 0)
 	assert.Len(t, r6.entries, 1)
@@ -266,13 +270,13 @@ func TestKVNode_CollapseStopsAtNonEmptyAncestor(t *testing.T) {
 	}
 
 	var root KVNode[string, int]
-	root, _ = insertNode(&root, "a", 1, h.hash("a"), h, 0)
-	root, _ = insertNode(&root, "b", 2, h.hash("b"), h, 0)
-	root, _ = insertNode(&root, "sibling", 3, h.hash("sibling"), h, 0)
+	root, _ = insertRoot(&root, "a", 1, h.hash("a"), h, true)
+	root, _ = insertRoot(&root, "b", 2, h.hash("b"), h, true)
+	root, _ = insertRoot(&root, "sibling", 3, h.hash("sibling"), h, true)
 	assertCanonicalInvariants(t, &root, 0)
 
 	// Deleting "b" collapses "a" up to depth 1, where "sibling" lives, and stops there.
-	afterDeleteB, deleted := root.delete("b", h.hash("b"), 0)
+	afterDeleteB, deleted := root.deleteRoot("b", h.hash("b"))
 	assert.True(t, deleted)
 	assertCanonicalInvariants(t, &afterDeleteB, 0)
 	assert.Empty(t, afterDeleteB.entries)
@@ -281,7 +285,7 @@ func TestKVNode_CollapseStopsAtNonEmptyAncestor(t *testing.T) {
 	assert.Empty(t, afterDeleteB.children[0].children)
 
 	// Deleting "sibling" then collapses "a" the final step into root.
-	afterDeleteSibling, deleted := afterDeleteB.delete("sibling", h.hash("sibling"), 0)
+	afterDeleteSibling, deleted := afterDeleteB.deleteRoot("sibling", h.hash("sibling"))
 	assert.True(t, deleted)
 	assertCanonicalInvariants(t, &afterDeleteSibling, 0)
 	assert.Len(t, afterDeleteSibling.entries, 1)
