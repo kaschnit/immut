@@ -2,7 +2,8 @@ package immut_test
 
 import (
 	"fmt"
-	"iter"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -10,43 +11,48 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// helper to collect elements from iter.Seq2 into a slice of pairs
-type pair[K any, V any] struct {
-	k K
-	v V
-}
+func TestMap_ZeroValue(t *testing.T) {
+	var m immut.Map[string, int]
 
-func collectSeq2[K comparable, V any](seq iter.Seq2[K, V]) []pair[K, V] {
-	var res []pair[K, V]
-	seq(func(k K, v V) bool {
-		res = append(res, pair[K, V]{k, v})
-		return true // Tells the iterator to keep going
-	})
-	return res
+	assert.Equal(t, 0, m.Len())
+	_, found := m.Get("foo")
+	assert.False(t, found)
+	assert.Equal(t, m, m.Delete("foo"))
+	assert.Empty(t, maps.Collect(m.All()))
+	assert.Empty(t, slices.Collect(m.Keys()))
+	assert.Empty(t, slices.Collect(m.Values()))
+
+	m2 := m.Set("foo", 42)
+	assert.Equal(t, 0, m.Len())
+	_, found = m.Get("foo")
+	assert.False(t, found)
+
+	assert.Equal(t, 1, m2.Len())
+	val, found := m2.Get("foo")
+	assert.True(t, found)
+	assert.Equal(t, 42, val)
 }
 
 func TestMap_BasicCRUDAndImmutability(t *testing.T) {
 	m1 := immut.NewMap[string, int]()
 	assert.Equal(t, 0, m1.Len())
 
-	// 1. Get on empty map
+	// Get on empty map.
 	_, found := m1.Get("foo")
-	assert.False(t, found, "Expected key 'foo' to not be found in empty map")
-	assert.Equal(t, 0, m1.Len())
+	assert.False(t, found)
 
-	// 2. Set returns a new map, leaves old map unchanged
+	// Set returns a new map, leaves original unchanged.
 	m2 := m1.Set("foo", 42)
 	_, found = m1.Get("foo")
-	assert.False(t, found, "Mutation leak: original map m1 was altered after Set")
+	assert.False(t, found, "mutation leak: original map was altered after Set")
 	assert.Equal(t, 0, m1.Len())
 	assert.Equal(t, 1, m2.Len())
 
 	val, found := m2.Get("foo")
 	assert.True(t, found)
 	assert.Equal(t, 42, val)
-	assert.Equal(t, 1, m2.Len())
 
-	// 3. Overwrite returns a new map, retains historical snapshots
+	// Overwrite returns a new map, retains historical snapshot.
 	m3 := m2.Set("foo", 100)
 	valM2, _ := m2.Get("foo")
 	valM3, _ := m3.Get("foo")
@@ -55,253 +61,238 @@ func TestMap_BasicCRUDAndImmutability(t *testing.T) {
 	assert.Equal(t, 1, m2.Len())
 	assert.Equal(t, 1, m3.Len())
 
-	// 4. Delete leaves subsequent snapshots isolated
+	// Delete missing key from non-empty map returns identical map.
+	assert.Equal(t, m3, m3.Delete("non-existent"))
+
+	// Delete leaves historical snapshots isolated and restores canonical empty state.
 	m4 := m3.Delete("foo")
 	_, found = m4.Get("foo")
-	assert.False(t, found, "Expected 'foo' to be deleted from m4")
+	assert.False(t, found)
 	assert.Equal(t, 0, m4.Len())
+	assert.Equal(t, m1, m4, "emptied map should be canonically equal to initial empty map")
 
-	_, found = m3.Get("foo")
-	assert.True(t, found, "Mutation leak: 'foo' was deleted from historical snapshot m3")
+	valM3, found = m3.Get("foo")
+	assert.True(t, found, "mutation leak: key was deleted from historical snapshot")
+	assert.Equal(t, 100, valM3)
 	assert.Equal(t, 1, m3.Len())
 
-	// 5. Deleting non-existent key returns identical map
-	m5 := m4.Delete("non-existent")
-	assert.Equal(t, m4, m5, "Expected Delete of missing key to return the exact same map reference")
-	assert.Equal(t, 0, m5.Len())
+	// Delete missing key from empty map returns identical map.
+	assert.Equal(t, m4, m4.Delete("non-existent"))
 }
 
-func TestMap_MassiveInsertionAndStructuralStability(t *testing.T) {
-	m := immut.NewMap[int, int]()
-	count := 5000
+func TestMap_ZeroValueEntries(t *testing.T) {
+	mInt := immut.NewMap[string, int]().Set("zero", 0)
+	val, found := mInt.Get("zero")
+	assert.True(t, found)
+	assert.Equal(t, 0, val)
 
+	mStr := immut.NewMap[string, string]().Set("empty", "")
+	strVal, strFound := mStr.Get("empty")
+	assert.True(t, strFound)
+	assert.Equal(t, "", strVal)
+}
+
+func TestMap_LargeInsertOverwriteDeleteAndSnapshots(t *testing.T) {
+	const count = 2000
+
+	m := immut.NewMap[int, int]()
 	snapshots := make([]immut.Map[int, int], count)
 
+	// Insert keys and capture snapshots.
 	for i := range count {
 		m = m.Set(i, i*10)
 		snapshots[i] = m
 	}
 
-	// Asssert sizes
 	for i := range count {
 		assert.Equal(t, i+1, snapshots[i].Len())
-	}
 
-	// Assert everything can be fetched perfectly from final state
-	for i := range count {
-		val, found := m.Get(i)
+		val, found := snapshots[i].Get(i)
 		assert.True(t, found)
 		assert.Equal(t, i*10, val)
+
+		_, foundNext := snapshots[i].Get(i + 1)
+		assert.False(t, foundNext, "snapshot %d leaked future key %d", i, i+1)
 	}
 
-	// Verify timeline integrity (no cross-contamination across updates)
+	// Verify iteration on a multi-level tree.
+	collected := maps.Collect(m.All())
+	assert.Len(t, collected, count)
 	for i := range count {
-		snap := snapshots[i]
-		_, found := snap.Get(i + 1)
-		assert.False(t, found, "Snapshot timeline leak: snap %d can see key %d", i, i+1)
-
-		val, found := snap.Get(i)
-		assert.True(t, found)
-		assert.Equal(t, i*10, val)
+		assert.Equal(t, i*10, collected[i])
 	}
+
+	// Overwrite every even key; Len must remain unchanged and prior snapshot must keep old values.
+	mBeforeOverwrite := m
+	for i := 0; i < count; i += 2 {
+		m = m.Set(i, i*100)
+	}
+	assert.Equal(t, count, m.Len())
+	for i := range count {
+		want := i * 10
+		if i%2 == 0 {
+			want = i * 100
+		}
+		got, found := m.Get(i)
+		assert.True(t, found)
+		assert.Equal(t, want, got)
+
+		oldGot, oldFound := mBeforeOverwrite.Get(i)
+		assert.True(t, oldFound)
+		assert.Equal(t, i*10, oldGot)
+	}
+
+	// Delete odd keys first, then even keys; verify remaining keys and snapshot isolation.
+	mBeforeDelete := m
+	for i := 1; i < count; i += 2 {
+		m = m.Delete(i)
+	}
+	assert.Equal(t, count/2, m.Len())
+	for i := range count {
+		got, found := m.Get(i)
+		if i%2 == 0 {
+			assert.True(t, found)
+			assert.Equal(t, i*100, got)
+		} else {
+			assert.False(t, found)
+		}
+	}
+
+	// Delete all remaining keys.
+	for i := 0; i < count; i += 2 {
+		m = m.Delete(i)
+	}
+	assert.Equal(t, 0, m.Len())
+	assert.Empty(t, maps.Collect(m.All()))
+	assert.Equal(t, count, mBeforeDelete.Len())
 }
 
 func TestMap_Iterators(t *testing.T) {
-	m := immut.NewMap[string, string]().
-		Set("A", "Apple").
-		Set("B", "Banana").
-		Set("C", "Cherry")
-	assert.Equal(t, 3, m.Len())
-
-	// 1. Test All()
-	pairs := collectSeq2(m.All())
-	assert.Len(t, pairs, 3)
-
-	expectedPairs := map[string]string{"A": "Apple", "B": "Banana", "C": "Cherry"}
-	for _, p := range pairs {
-		assert.Equal(t, expectedPairs[p.k], p.v)
-	}
-
-	// 2. Test Keys()
-	var keys []string
-	m.Keys()(func(k string) bool {
-		keys = append(keys, k)
-		return true
+	t.Run("empty map yields nothing", func(t *testing.T) {
+		m := immut.NewMap[string, int]()
+		assert.Empty(t, maps.Collect(m.All()))
+		assert.Empty(t, slices.Collect(m.Keys()))
+		assert.Empty(t, slices.Collect(m.Values()))
 	})
-	assert.Len(t, keys, 3)
-	assert.Contains(t, keys, "A", "B", "C")
 
-	// 3. Test Values()
-	var values []string
-	m.Values()(func(v string) bool {
-		values = append(values, v)
-		return true
+	t.Run("iterates all entries, keys, and values", func(t *testing.T) {
+		m := immut.NewMap[string, string]().
+			Set("A", "Apple").
+			Set("B", "Banana").
+			Set("C", "Cherry")
+
+		assert.Equal(t, map[string]string{
+			"A": "Apple",
+			"B": "Banana",
+			"C": "Cherry",
+		}, maps.Collect(m.All()))
+		assert.ElementsMatch(t, []string{"A", "B", "C"}, slices.Collect(m.Keys()))
+		assert.ElementsMatch(t, []string{"Apple", "Banana", "Cherry"}, slices.Collect(m.Values()))
 	})
-	assert.Len(t, values, 3)
-	assert.Contains(t, values, "Apple", "Banana", "Cherry")
 
-	// 4. Test Iterator Early Break
-	breakCount := 0
-	m.All()(func(k string, v string) bool {
-		breakCount++
-		return false
+	t.Run("early termination stops immediately across multi-level tree", func(t *testing.T) {
+		m := immut.NewMap[int, int]()
+		for i := range 200 {
+			m = m.Set(i, i*2)
+		}
+
+		allCount := 0
+		for range m.All() {
+			allCount++
+			if allCount == 5 {
+				break
+			}
+		}
+		assert.Equal(t, 5, allCount)
+
+		keyCount := 0
+		for range m.Keys() {
+			keyCount++
+			if keyCount == 5 {
+				break
+			}
+		}
+		assert.Equal(t, 5, keyCount)
+
+		valCount := 0
+		for range m.Values() {
+			valCount++
+			if valCount == 5 {
+				break
+			}
+		}
+		assert.Equal(t, 5, valCount)
 	})
-	assert.Equal(t, 1, breakCount, "Iterator yield logic ignored early-termination signal")
-}
-
-func TestMap_NodeCollapsingCanonicalInvariants(t *testing.T) {
-	mEmpty := immut.NewMap[string, int]()
-	mWithBase := mEmpty.Set("BaseKey", 1)
-	mPushed := mWithBase.Set("CollidingSibling", 2)
-	mCollapsed := mPushed.Delete("CollidingSibling")
-
-	val, found := mCollapsed.Get("BaseKey")
-	assert.True(t, found)
-	assert.Equal(t, 1, val)
-
-	pairs := collectSeq2(mCollapsed.All())
-	assert.Len(t, pairs, 1)
-	assert.Equal(t, "BaseKey", pairs[0].k)
-}
-
-func TestMap_MaxDepthFullHashCollisionRouting(t *testing.T) {
-	m := immut.NewMap[string, int]()
-
-	for i := range 50 {
-		key := fmt.Sprintf("CollisionKeyPrefix-%d", i)
-		m = m.Set(key, i)
-	}
-
-	for i := range 50 {
-		key := fmt.Sprintf("CollisionKeyPrefix-%d", i)
-		val, found := m.Get(key)
-		assert.True(t, found)
-		assert.Equal(t, i, val)
-	}
-}
-
-func TestMap_TotalBranchDrainToEmptyLeakPrevention(t *testing.T) {
-	m := immut.NewMap[string, int]()
-
-	// Build up a nested branch depth
-	m = m.Set("Alpha", 100)
-	m = m.Set("Beta", 200)
-
-	// Verify existence
-	_, fA := m.Get("Alpha")
-	_, fB := m.Get("Beta")
-	assert.True(t, fA)
-	assert.True(t, fB)
-
-	// Completely delete everything along that sub-path branch
-	m = m.Delete("Alpha")
-	m = m.Delete("Beta")
-
-	// Ensure structural iteration returns absolutely zero dangling components
-	pairs := collectSeq2(m.All())
-	assert.Empty(t, pairs, "Expected tree to be structurally empty, but elements or dead nodes leaked out")
-}
-
-func TestMap_ZeroValueStorageIntegrity(t *testing.T) {
-	m := immut.NewMap[string, int]()
-
-	// Set explicit integer zero values
-	m = m.Set("ZeroKey", 0)
-
-	val, found := m.Get("ZeroKey")
-	assert.True(t, found, "Expected explicitly added zero value key to be found")
-	assert.Equal(t, 0, val, "Stored zero value was altered or corrupted")
-
-	// Validate with a map containing pointer/interface types or empty strings
-	mStr := immut.NewMap[string, string]().Set("EmptyStrKey", "")
-	strVal, strFound := mStr.Get("EmptyStrKey")
-	assert.True(t, strFound)
-	assert.Equal(t, "", strVal)
 }
 
 func TestMap_ConcurrentReadsAndIsolatedWrites(t *testing.T) {
-	// 1. Build a pristine baseline map.
-	// Once initialized, this specific instance is NEVER updated globally.
-	baselineMap := immut.NewMap[string, int]()
-	itemCount := 500
+	const itemCount = 500
+	const numWorkers = 20
 
+	baseline := immut.NewMap[string, int]()
 	for i := range itemCount {
-		baselineMap = baselineMap.Set(fmt.Sprintf("key-%d", i), i*10)
+		baseline = baseline.Set(fmt.Sprintf("key-%d", i), i*10)
 	}
 
 	var wg sync.WaitGroup
-	numWorkers := 20
 
-	// Worker Group 1: Pure Readers
-	// Every thread simultaneously reads from the exact same baseline map instance.
-	// This proves the Get() path handles zero-lock concurrent reads without memory races.
+	// Concurrent readers on shared baseline.
 	for w := range numWorkers {
-		wg.Add(1)
-		go func(workerID int) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range itemCount {
 				targetKey := fmt.Sprintf("key-%d", i)
-				val, found := baselineMap.Get(targetKey)
-
-				assert.True(t, found, "Worker %d lost key %s", workerID, targetKey)
+				val, found := baseline.Get(targetKey)
+				assert.True(t, found, "worker %d lost key %s", w, targetKey)
 				assert.Equal(t, i*10, val)
 			}
-		}(w)
+		})
 	}
 
-	// Worker Group 2: Concurrent Iterators
-	// Simultaneously ranges over the same baseline structure to verify bitmap read safety.
-	for w := range 5 {
-		wg.Add(1)
-		go func(workerID int) {
-			defer wg.Done()
+	// Concurrent iterators on shared baseline.
+	for range 5 {
+		wg.Go(func() {
 			for range 10 {
 				localCount := 0
-				for k, v := range baselineMap.All() {
+				for k := range baseline.All() {
 					localCount++
-					if k == "" {
-						t.Errorf("Worker %d found corrupt empty key", workerID)
-					}
-					_ = v
+					assert.NotEmpty(t, k)
 				}
 				assert.Equal(t, itemCount, localCount)
 			}
-		}(w)
+		})
 	}
 
-	// Worker Group 3: Isolated Mutators
-	// Each worker derives its own independent extensions from the baseline map.
-	// This proves that structural path-copying leaves the shared ancestral nodes undamaged.
+	// Concurrent isolated mutators deriving independent maps from shared baseline.
 	for w := range numWorkers {
-		wg.Add(1)
-		go func(workerID int) {
-			defer wg.Done()
+		wg.Go(func() {
+			local := baseline
 
-			// Start from the shared baseline
-			localMap := baselineMap
-
-			// Append worker-specific keys unique to this thread
 			for i := range 50 {
-				uniqueKey := fmt.Sprintf("worker-%d-private-%d", workerID, i)
-				localMap = localMap.Set(uniqueKey, workerID)
+				local = local.Set(fmt.Sprintf("worker-%d-private-%d", w, i), w)
+			}
+			for i := range 50 {
+				local = local.Delete(fmt.Sprintf("key-%d", i))
 			}
 
-			// Verify the worker's private keys exist in its isolated universe
 			for i := range 50 {
-				uniqueKey := fmt.Sprintf("worker-%d-private-%d", workerID, i)
-				val, found := localMap.Get(uniqueKey)
+				val, found := local.Get(fmt.Sprintf("worker-%d-private-%d", w, i))
 				assert.True(t, found)
-				assert.Equal(t, workerID, val)
+				assert.Equal(t, w, val)
+
+				_, found = local.Get(fmt.Sprintf("key-%d", i))
+				assert.False(t, found)
 			}
 
-			// CRITICAL SANITY CHECK: Verify the shared baseline map
-			// was NOT cross-contaminated by this worker's writes.
+			// Verify baseline was not mutated.
 			for i := range 50 {
-				uniqueKey := fmt.Sprintf("worker-%d-private-%d", workerID, i)
-				_, found := baselineMap.Get(uniqueKey)
-				assert.False(t, found, "Isolation Leak: Private worker key escaped into baseline map")
+				_, found := baseline.Get(fmt.Sprintf("worker-%d-private-%d", w, i))
+				assert.False(t, found, "private worker key leaked into baseline")
+
+				val, found := baseline.Get(fmt.Sprintf("key-%d", i))
+				assert.True(t, found, "baseline key was deleted by worker")
+				assert.Equal(t, i*10, val)
 			}
-		}(w)
+		})
 	}
 
 	wg.Wait()

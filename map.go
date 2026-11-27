@@ -28,6 +28,10 @@ func NewMap[K cmp.Ordered, V any]() Map[K, V] {
 // If the key exists, returns the value and true.
 // If the key doesn't exist, returns the zero value and false.
 func (m Map[K, V]) Get(key K) (V, bool) {
+	if m.size == 0 {
+		var zero V
+		return zero, false
+	}
 	return m.root.Get(key, m.hashSeed)
 }
 
@@ -35,10 +39,15 @@ func (m Map[K, V]) Get(key K) (V, bool) {
 // Returns a copy of the map without mutating the original even if an identical
 // key/value pair already existed in the map.
 func (m Map[K, V]) Set(key K, value V) Map[K, V] {
-	newRoot, isNewKey := m.root.Insert(key, value, m.hashSeed)
+	seed := m.hashSeed
+	if seed == (maphash.Seed{}) {
+		seed = maphash.MakeSeed()
+	}
+
+	newRoot, isNewKey := m.root.Insert(key, value, seed)
 
 	result := Map[K, V]{
-		hashSeed: m.hashSeed,
+		hashSeed: seed,
 		size:     m.size,
 		root:     newRoot,
 	}
@@ -54,6 +63,10 @@ func (m Map[K, V]) Set(key K, value V) Map[K, V] {
 // If the key exists, returns a copy of the map without mutating the original.
 // If the key doesn't exist, returns this map without mutating.
 func (m Map[K, V]) Delete(key K) Map[K, V] {
+	if m.size == 0 {
+		return m
+	}
+
 	newRoot, deleted := m.root.Delete(key, m.hashSeed)
 	if !deleted {
 		return m

@@ -20,6 +20,9 @@ func NewSet[V cmp.Ordered]() Set[V] {
 
 // Has returns true if the set contains the value, and returns false if it does not.
 func (s Set[V]) Has(value V) bool {
+	if s.size == 0 {
+		return false
+	}
 	_, exists := s.root.Get(value, s.hashSeed)
 	return exists
 }
@@ -27,12 +30,17 @@ func (s Set[V]) Has(value V) bool {
 // Insert inserts the value into the set.
 // Returns a copy of the set without mutating the original even if an identical
 // value already existed in the set.
-func (m Set[V]) Insert(value V) Set[V] {
-	newRoot, isNewKey := m.root.Insert(value, struct{}{}, m.hashSeed)
+func (s Set[V]) Insert(value V) Set[V] {
+	seed := s.hashSeed
+	if seed == (maphash.Seed{}) {
+		seed = maphash.MakeSeed()
+	}
+
+	newRoot, isNewKey := s.root.Insert(value, struct{}{}, seed)
 
 	result := Set[V]{
-		hashSeed: m.hashSeed,
-		size:     m.size,
+		hashSeed: seed,
+		size:     s.size,
 		root:     newRoot,
 	}
 
@@ -46,19 +54,24 @@ func (m Set[V]) Insert(value V) Set[V] {
 // Delete removes the value from the set.
 // If the value exists, returns a copy of the set without mutating the original.
 // If the value doesn't exist, returns this set without mutating.
-func (m Set[V]) Delete(value V) Set[V] {
-	newRoot, deleted := m.root.Delete(value, m.hashSeed)
+func (s Set[V]) Delete(value V) Set[V] {
+	if s.size == 0 {
+		return s
+	}
+
+	newRoot, deleted := s.root.Delete(value, s.hashSeed)
 	if !deleted {
-		return m
+		return s
 	}
 
 	return Set[V]{
-		hashSeed: m.hashSeed,
-		size:     m.size - 1,
+		hashSeed: s.hashSeed,
+		size:     s.size - 1,
 		root:     newRoot,
 	}
 }
 
+// Len returns the number of items in this set.
 func (s Set[V]) Len() int {
 	return s.size
 }

@@ -4,25 +4,25 @@ import "math/bits"
 
 const (
 	// branchingFactorBits is the number of bits needed to represent a branching
-	// factor of 32. It is 6 because we need 6 bits to represent 32 items.
+	// factor of 32 (2^5 = 32).
 	branchingFactorBits = 5
 	// branchingFactorBitsMask is a mask to extract branch bits for CHAMP with branching
-	// factor of 32. This is 5 bits because [champBranchingFactorBits] is 5. It is a uint64
+	// factor of 32. This is 5 bits because [branchingFactorBits] is 5. It is a uint64
 	// because it's used as a mask against the uint64 hash.
 	branchingFactorBitsMask uint64 = 0b11111
 )
 
 // getBitmapPos gets the position of the hash's item within
-// a bitmap representing a node's items at the given depth.
+// a bitmap representing a node's items at the given 0-based depth.
 func getBitmapPos(hash uint64, depth int) uint32 {
 	// There are branchingFactorBits bits per level.
-	// At depth 1, we want the first branchingFactorBits bits.
-	// At depth 2, we want the next branchingFactorBits bits.
-	// And so on. So multiply branchingFactorBits by depth.
+	// At depth 0, we want the first branchingFactorBits bits (0..4).
+	// At depth 1, we want the next branchingFactorBits bits (5..9).
+	// And so on.
 	rShiftForDepth := depth * branchingFactorBits
 
 	// Extract the bits for the given depth.
-	// Shift right to get thsi depth's bits all the way at the right.
+	// Shift right to get this depth's bits all the way at the right.
 	// Apply mask to clear any bits to the left of them.
 	bitsForDepth := (hash >> rShiftForDepth) & branchingFactorBitsMask
 
